@@ -681,7 +681,7 @@ async function startHttpServer() {
     if (req.url === "/health" || req.url === "/") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
-        JSON.stringify({ status: "ok", server: "rentx-mcp-server", version: "1.0.2" })
+        JSON.stringify({ status: "ok", server: "rentx-mcp-server", version: "1.0.3" })
       );
       return;
     }
