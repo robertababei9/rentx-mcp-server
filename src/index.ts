@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { availabilityText, type CheckAvailabilityResponse } from "./availability.js";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -552,38 +553,17 @@ server.registerTool(
 
     const url = `${BASE_URL}/reservations/CheckAvailability?bookingId=${encodeURIComponent(listingId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`;
 
-    const result = await apiRequest<ApiResponse<unknown>>(url);
+    // Data = true means the listing is NOT available (see availability.ts).
+    const result = await apiRequest<CheckAvailabilityResponse>(url);
 
-    if (!result) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: "Could not check availability. The listing ID may be invalid or the service is temporarily unavailable.",
-          },
-        ],
-      };
-    }
-
-    if (result.Success) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `The listing is AVAILABLE from ${startDate} to ${endDate}. You can proceed to book it on RentX.ro.`,
-          },
-        ],
-      };
-    } else {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `The listing is NOT available for the requested dates (${startDate} to ${endDate}). Try different dates.`,
-          },
-        ],
-      };
-    }
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: availabilityText(result, startDate, endDate),
+        },
+      ],
+    };
   }
 );
 

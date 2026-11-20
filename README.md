@@ -125,6 +125,9 @@ npm run dev
 # Build once
 npm run build
 
+# Build and run the tests (node's built-in test runner)
+npm test
+
 # Run the server (stdio transport)
 npm start
 ```
