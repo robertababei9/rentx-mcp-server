@@ -1,6 +1,14 @@
-// The one way this server asks the RentX API: a time limit, a short memory and a limit per minute.
+// The one way this server asks rentx.ro: its public routes, with a time limit, a short memory and a limit per minute.
 
-const BASE_URL = process.env.RENTX_API_URL || "https://api.rentx.ro/api";
+export const VERSION = "1.0.4";
+const USER_AGENT = `RentX-MCP/${VERSION} (+https://rentx.ro)`;
+
+/** The routes the site's own pages use. RENTX_API_URL names another copy of the site; api.rentx.ro never worked but is still set in places. */
+export function siteApi(setting: string | undefined): string {
+  if (!setting || /\/\/api\.rentx\.ro(\/|$)/i.test(setting)) return "https://rentx.ro/api";
+  return setting.replace(/\/+$/, "");
+}
+const BASE_URL = siteApi(process.env.RENTX_API_URL);
 /** How long one tool may ask the API, all its questions together. */
 export const TIME_LIMIT_MS = 15_000;
 
@@ -52,7 +60,7 @@ async function request<T>(path: string, deadline: number): Promise<ApiResponse<T
 
   try {
     const response = await fetch(`${BASE_URL}${path}`, {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", "User-Agent": USER_AGENT },
       signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())), // also stops an answer that hangs in the middle
     });
     if (!response.ok) {

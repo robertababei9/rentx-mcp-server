@@ -1,5 +1,5 @@
-// The built server (dist/index.js) as an assistant talks to it, against a small stand-in for the RentX API on this PC.
-// The stand-in answers in the shapes of the real API and records what it was asked. Nothing here calls the internet.
+// The built server (dist/index.js) as an assistant talks to it, against a small stand-in for the routes of rentx.ro on this PC.
+// The stand-in answers in the shapes of the real routes (their names and parameters are case-sensitive, as on the site) and records what it was asked. Nothing here calls the internet.
 import { spawn } from "node:child_process";
 import http from "node:http";
 import { createServer } from "node:net";
@@ -43,23 +43,26 @@ export const CAR_TAKEN = { start: "2031-05-10", end: "2031-05-14" };
 const ok = (Data) => ({ Success: true, Data, Errors: [] });
 
 function answer(path, query) {
-  const route = path.toLowerCase();
+  const route = path;
   const [start, end] = [query.get("startDate") ?? "0001-01-01", query.get("endDate") ?? "0001-01-01"];
   const carIsTaken = start < CAR_TAKEN.end && end > CAR_TAKEN.start;
 
-  if (route === "/api/categories/getall") {
+  if (route === "/api/categories/getAll") {
     return ok([
       { Id: VEHICLES_ID, Key: "vehicles", Name: "Vehicule", Description: "", Icon: "", Priority: 1, ItemCount: 0, SubCategories: [{ Id: OWNER_ID, CategoryId: VEHICLES_ID, Key: "minibuses", Name: "Microbuze", Icon: "" }] },
       { Id: TOOLS_ID, Key: "tools-equipment", Name: "Unelte & echipamente", Description: "", Icon: "", Priority: 2, ItemCount: 0, SubCategories: [] },
     ]);
   }
-  if (route === "/api/bookings/getinareabycategory") {
+  if (route === "/api/bookings/getInAreaByCategory") {
     const inArea = Number(query.get("southLat")) < 47.12 && Number(query.get("northLat")) > 47.13;
     // Any of the words is enough, in the title or in the description, as in the real search; the order is not by how well they match.
     const words = query.get("KeywordSearch")?.toLowerCase().split(" ");
+    const ids = query.getAll("ids");
+    if (ids.some((id) => !/^[0-9a-f-]{36}$/i.test(id))) return { status: 400, Success: false, Data: null, Errors: ["ids"] };
     const all = words ? [...SPEAKERS, ...CRATES, DRILL, CAR, COMPACTOR, ESPRESSO] : [DRILL, CAR];
     // Without days the API reads the year 0001 and leaves out every listing.
     const found = start < "2000" || !inArea ? [] : all
+      .filter((l) => ids.length === 0 || ids.includes(l.Id.toLowerCase()))
       .filter((l) => !query.get("category") || query.get("category") === (l === CAR ? VEHICLES_ID : TOOLS_ID))
       .filter((l) => !words || words.some((word) => `${l.Title} ${l.hidden ?? ""}`.toLowerCase().includes(word)))
       .map((l) => (l === CAR && carIsTaken ? { ...l, IsAvailableForRange: false, UnavailableReason: 2 } : { ...l, IsAvailableForRange: true, UnavailableReason: null }))
@@ -69,20 +72,15 @@ function answer(path, query) {
     const near = found.filter((l) => l.Id === COMPACTOR.Id);
     return ok({ AreaItems: found.filter((l) => !near.includes(l)), ProximityItems: near, Pins: [], TotalAreaCount: found.length, TotalProximityCount: 0, Facets: [] });
   }
-  if (route === "/api/bookings/gettopbookings") {
+  if (route === "/api/bookings/getTopBookings") {
+    if (query.get("page") !== "1") return undefined;
     const top = [DRILL, CAR].map((l) => ({ BookingId: l.Id, Title: l.Title, Rating: 0, City: l.City, BookingLocation: "Iași, RO", Price: l.Price, NumberOfTrips: 0, NumberOfReviews: 0, OwnerUsername: l.Owner, CategoryName: l.CategoryName }));
-    return ok({ Page: 1, PageSize: Number(query.get("PageSize")), TotalCount: 2, TotalPages: 1, Data: top.slice(0, Number(query.get("PageSize"))) });
+    return ok({ Page: 1, PageSize: Number(query.get("pageSize")), TotalCount: 2, TotalPages: 1, Data: top.slice(0, Number(query.get("pageSize"))) });
   }
-  if (route === "/api/bookings/getkeywordsuggestions") {
-    const word = query.get("query");
+  if (route === "/api/bookings/getKeywordSuggestions") {
+    const word = query.get("q");
     const suggestions = word === "nimic" ? [] : word === "07" ? ["Volvo 07", "0755123456", "0755-123-456"] : Array.from({ length: 296 }, (_, i) => `${word} ${i + 1}`);
     return ok({ Suggestions: suggestions, Query: word, Count: suggestions.length });
-  }
-  if (route === "/api/reservations/checkavailability") {
-    const id = query.get("bookingId");
-    if (id !== CAR.Id && id !== DRILL.Id) return { status: 404, Success: false, Data: true, Errors: ["no listing"] };
-    if (start >= end) return { Success: false, Data: true, Errors: ["the start must be before the end"] };
-    return ok(id === CAR.Id && carIsTaken);
   }
   return undefined;
 }
@@ -92,7 +90,7 @@ export async function startFakeApi() {
   const fake = { mode: "ok", asked: [], url: "", close: () => server.closeAllConnections() ?? server.close() };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
-    fake.asked.push({ method: req.method, route: url.pathname.split("/").pop().toLowerCase(), query: url.searchParams });
+    fake.asked.push({ method: req.method, route: url.pathname.split("/").pop(), query: url.searchParams, userAgent: req.headers["user-agent"] });
     if (fake.mode === "silent") return;
     if (fake.mode === "stuck") return void res.writeHead(200, { "Content-Type": "application/json" }).write('{"Success":');
     const send = (status, body) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));

@@ -8,5 +8,5 @@ services:
       - key: PORT
         value: 3000
       - key: RENTX_API_URL
-        sync: false # set in Render's dashboard; a value here would overwrite it
+        sync: false # not needed: without it the server asks https://rentx.ro/api
     autoDeploy: true

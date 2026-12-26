@@ -18,7 +18,7 @@ beforeEach(() => {
   api.asked.length = 0;
 });
 
-const searches = () => api.asked.filter((a) => a.route === "getinareabycategory");
+const searches = () => api.asked.filter((a) => a.route === "getInAreaByCategory");
 const FREE = { startDate: "2031-06-01", endDate: "2031-06-03" };
 const TAKEN = { startDate: CAR_TAKEN.start, endDate: CAR_TAKEN.end };
 
@@ -139,12 +139,44 @@ for (const name of ["search_rentals", "check_availability"]) {
   });
 }
 
-test("check_availability: taken days are NOT available, free ones are, an unknown listing is neither", async () => {
+test("check_availability: taken days are NOT available, free ones are", async () => {
   assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...TAKEN }), /NOT available/);
-  assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...FREE }), /is AVAILABLE from 2031-06-01 to 2031-06-03/);
-  // The API does not look at these two here, only when the listing is booked
-  assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...FREE }), /notice.*shortest and longest rental/);
-  assert.match(await server.tool("check_availability", { listingId: "not-an-id", ...FREE }), /^Could not check availability\./);
+  const free = await server.tool("check_availability", { listingId: CAR.Id.toUpperCase(), ...FREE });
+  assert.match(free, /is AVAILABLE from 2031-06-01 to 2031-06-03/);
+  assert.match(free, /longest rental/); // the site looks at this one only when the listing is booked
+});
+
+test("check_availability asks for that one listing, in the whole country, on those days", async () => {
+  await server.tool("check_availability", { listingId: CAR.Id, ...FREE });
+  const { query } = searches()[0];
+  assert.deepEqual(query.getAll("ids"), [CAR.Id]);
+  assert.deepEqual([query.get("startDate"), query.get("endDate")], [FREE.startDate, FREE.endDate]);
+  assert.ok(Number(query.get("northLat")) > 48.3 && Number(query.get("southLat")) < 43.6 && Number(query.get("eastLng")) > 29.8 && Number(query.get("westLng")) < 20.2);
+});
+
+test("check_availability: a listing the site does not offer (deleted, paused, unknown) is not available", async () => {
+  const text = await server.tool("check_availability", { listingId: "00000000-0000-4000-8000-0000000000ff", ...FREE });
+  assert.match(text, /no listing with this ID.*NOT available|NOT available.*no listing with this ID/i);
+  assert.doesNotMatch(text, /is AVAILABLE/);
+});
+
+test("check_availability: something that is no ID is not asked", async () => {
+  assert.match(await server.tool("check_availability", { listingId: "not-an-id", ...FREE }), /^"not-an-id" is not a listing ID\./);
+  assert.equal(api.asked.length, 0);
+});
+
+test("the site is told honestly who asks", async () => {
+  await server.tool("search_rentals", { city: "Oradea", ...FREE });
+  assert.match(api.asked[0].userAgent, /^RentX-MCP\/\d+\.\d+\.\d+ \(\+https:\/\/rentx\.ro\)$/);
+});
+
+test("the site's own routes are asked, also where the old address that never worked is still set", async () => {
+  const { siteApi } = await import("../dist/api.js");
+  assert.equal(siteApi(undefined), "https://rentx.ro/api");
+  assert.equal(siteApi(""), "https://rentx.ro/api");
+  assert.equal(siteApi("https://api.rentx.ro/api"), "https://rentx.ro/api");
+  assert.equal(siteApi("https://API.rentx.ro/api/"), "https://rentx.ro/api");
+  assert.equal(siteApi("http://localhost:3100/api/"), "http://localhost:3100/api");
 });
 
 test("get_popular_rentals lists the page's listings", async () => {

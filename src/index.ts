@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { apiGet, TIME_LIMIT_MS } from "./api.js";
+import { apiGet, TIME_LIMIT_MS, VERSION } from "./api.js";
 import { availabilityText } from "./availability.js";
 import { nextDay, periodProblem, today } from "./dates.js";
 
@@ -292,6 +292,10 @@ function formatTopBooking(item: TopBooking, index: number): string {
 // MCP Server
 // ---------------------------------------------------------------------------
 
+const LISTING_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** Around the whole country, wider than any search of the site. */
+const ROMANIA = { northLat: "49.01", southLat: "42.99", eastLng: "31.01", westLng: "18.99" };
+
 const MAX_SEARCH_RESULTS = 10;
 /** The most the API answers. It does not order by how well the words match, so the best of these are shown. */
 const SEARCH_PAGE_SIZE = 50;
@@ -399,14 +403,14 @@ server.registerTool(
     const deadline = Date.now() + TIME_LIMIT_MS;
     if (category) {
       // The search takes the category's id
-      const categories = await apiGet<Category[]>("/categories/GetAll", { deadline });
+      const categories = await apiGet<Category[]>("/categories/getAll", { deadline });
       if (!categories) return textResult(COULD_NOT_SEARCH);
       const id = categories.Data.find((c) => c.Key === category)?.Id;
       if (!id) return textResult(`There is no category "${category}" on RentX.ro right now. Use get_categories to see the categories.`);
       query.set("category", id);
     }
 
-    const result = await apiGet<SearchResult>(`/bookings/GetInAreaByCategory?${query}`, { deadline });
+    const result = await apiGet<SearchResult>(`/bookings/getInAreaByCategory?${query}`, { deadline });
     if (!result) return textResult(COULD_NOT_SEARCH);
 
     const found = [...result.Data.AreaItems, ...result.Data.ProximityItems];
@@ -459,7 +463,7 @@ server.registerTool(
 
     // One page of the list: the listings are in its own Data
     const result = await apiGet<{ Data: TopBooking[] }>(
-      `/bookings/GetTopBookings?Page=1&PageSize=${pageSize}`
+      `/bookings/getTopBookings?page=1&pageSize=${pageSize}`
     );
     const listings = result?.Data.Data;
 
@@ -494,11 +498,13 @@ server.registerTool(
     const problem = periodProblem(startDate, endDate);
     if (problem) return textResult(problem);
 
-    const query = new URLSearchParams({ bookingId: listingId, startDate, endDate });
-    // Data = true means the listing is NOT available (see availability.ts). Never from memory: it can be taken in the meantime.
-    const result = await apiGet<boolean>(`/reservations/CheckAvailability?${query}`, { remember: false });
+    if (!LISTING_ID.test(listingId)) return textResult(`"${listingId}" is not a listing ID. It is the last part of the listing's link, 36 characters long.`);
 
-    return textResult(availabilityText(result, startDate, endDate));
+    // The search for this one listing, in the whole country. Never from memory: it can be taken in the meantime.
+    const query = new URLSearchParams({ startDate, endDate, ...ROMANIA, ids: listingId, pageSize: "1" });
+    const result = await apiGet<SearchResult>(`/bookings/getInAreaByCategory?${query}`, { remember: false });
+
+    return textResult(availabilityText(result, listingId, startDate, endDate));
   }
 );
 
@@ -509,7 +515,7 @@ server.registerTool(
     description: "Get all rental categories available on RentX.ro",
   },
   async () => {
-    const result = await apiGet<Category[]>("/categories/GetAll");
+    const result = await apiGet<Category[]>("/categories/getAll");
     if (!result) return textResult("Could not retrieve categories. Please try again later.");
 
     const categories = result.Data.map((c, i) => {
@@ -535,7 +541,7 @@ server.registerTool(
     },
   },
   async ({ query }) => {
-    const result = await apiGet<{ Suggestions: string[] }>(`/bookings/GetKeywordSuggestions?query=${encodeURIComponent(query)}`);
+    const result = await apiGet<{ Suggestions: string[] }>(`/bookings/getKeywordSuggestions?q=${encodeURIComponent(query)}`);
     if (!result) return textResult("Could not get suggestions right now. Please try again in a minute.");
 
     // Titles come first, then every single word of the descriptions that matches: often hundreds, and possibly a phone number
@@ -595,7 +601,7 @@ async function startHttpServer() {
     if (req.url === "/health" || req.url === "/") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
-        JSON.stringify({ status: "ok", server: "rentx-mcp-server", version: "1.0.3" })
+        JSON.stringify({ status: "ok", server: "rentx-mcp-server", version: VERSION })
       );
       return;
     }

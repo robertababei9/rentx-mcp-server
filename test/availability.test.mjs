@@ -1,36 +1,38 @@
-// check_availability answer (20 Nov 2026): the API's Data is "is unavailable" — true means the listing can NOT be booked.
-// The tool used to say AVAILABLE whenever Success was true, so a booked listing was reported free.
+// check_availability's answer from the search's card of that one listing: only a card that says it can be booked is reported as available.
 // Run with `npm test` (builds first, then node's built-in test runner).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { availabilityText } from "../dist/availability.js";
 
-const start = "2026-12-01";
-const end = "2026-12-04";
+const ID = "00000000-0000-4000-8000-000000000001";
+const found = (...cards) => ({ Success: true, Data: { AreaItems: cards, ProximityItems: [] } });
+const text = (result, id = ID) => availabilityText(result, id, "2031-12-01", "2031-12-04");
 
-test("Data = false (not unavailable) -> AVAILABLE", () => {
-  const text = availabilityText({ Success: true, Data: false, Errors: [] }, start, end);
-  assert.match(text, /is AVAILABLE from 2026-12-01 to 2026-12-04/);
+test("the card can be booked -> AVAILABLE, also when it comes in the second list or with an ID in capitals", () => {
+  const card = { Id: ID, IsAvailableForRange: true };
+  assert.match(text(found(card)), /is AVAILABLE from 2031-12-01 to 2031-12-04/);
+  assert.match(text(found(card), ID.toUpperCase()), /is AVAILABLE/);
+  assert.match(text({ Success: true, Data: { AreaItems: [], ProximityItems: [card] } }), /is AVAILABLE/);
 });
 
-test("Data = true (unavailable, e.g. booked and paid) -> NOT available", () => {
-  const text = availabilityText({ Success: true, Data: true, Errors: [] }, start, end);
-  assert.match(text, /NOT available/);
-  assert.doesNotMatch(text, /is AVAILABLE/);
+test("the card cannot be booked, or does not say -> NOT available", () => {
+  for (const card of [{ Id: ID, IsAvailableForRange: false }, { Id: ID }, { Id: ID, IsAvailableForRange: null }]) {
+    assert.match(text(found(card)), /NOT available/);
+    assert.doesNotMatch(text(found(card)), /is AVAILABLE/);
+  }
 });
 
-test("API failure (Success = false) -> could not check: the listing may well be free", () => {
-  const text = availabilityText({ Success: false, Data: true, Errors: ["the database is busy"] }, start, end);
-  assert.match(text, /^Could not check availability\./);
-  assert.doesNotMatch(text, /AVAILABLE|NOT available/);
+test("no card, or the card of another listing -> NOT available", () => {
+  for (const result of [found(), found({ Id: "00000000-0000-4000-8000-000000000002", IsAvailableForRange: true })]) {
+    assert.match(text(result), /NOT available/);
+    assert.doesNotMatch(text(result), /is AVAILABLE/);
+  }
 });
 
-test("Success without a Data value is never reported as available", () => {
-  assert.match(availabilityText({ Success: true }, start, end), /NOT available/);
-  assert.match(availabilityText({ Success: true, Data: null }, start, end), /NOT available/);
-});
-
-test("API unreachable / HTTP error (null) -> could not check, as before", () => {
-  const text = availabilityText(null, start, end);
-  assert.match(text, /^Could not check availability\./);
+test("the site gave no usable answer -> could not check, open the listing", () => {
+  for (const result of [null, { Success: false, Data: null }]) {
+    assert.match(text(result), /^Could not check availability/);
+    assert.match(text(result), /open the listing/);
+    assert.doesNotMatch(text(result), /AVAILABLE|NOT available/);
+  }
 });

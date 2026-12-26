@@ -111,7 +111,7 @@ Or add manually to `.claude/settings.json`:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `RENTX_API_URL` | `https://api.rentx.ro/api` | RentX backend API base URL |
+| `RENTX_API_URL` | `https://rentx.ro/api` | Where RentX.ro answers; only for another copy of the site |
 
 ## Example queries
 
