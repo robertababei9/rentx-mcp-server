@@ -19,9 +19,10 @@ test("Data = true (unavailable, e.g. booked and paid) -> NOT available", () => {
   assert.doesNotMatch(text, /is AVAILABLE/);
 });
 
-test("API failure (Success = false) -> NOT available, as before", () => {
-  const text = availabilityText({ Success: false, Data: true, Errors: ["no listing"] }, start, end);
-  assert.match(text, /NOT available/);
+test("API failure (Success = false) -> could not check: the listing may well be free", () => {
+  const text = availabilityText({ Success: false, Data: true, Errors: ["the database is busy"] }, start, end);
+  assert.match(text, /^Could not check availability\./);
+  assert.doesNotMatch(text, /AVAILABLE|NOT available/);
 });
 
 test("Success without a Data value is never reported as available", () => {

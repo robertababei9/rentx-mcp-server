@@ -11,7 +11,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "dev": "tsc --watch",
-    "test": "tsc && node --test test/availability.test.mjs"
+    "test": "tsc && node --test test/availability.test.mjs test/tools.test.mjs test/limits.test.mjs"
   },
   "files": [
     "dist"

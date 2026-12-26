@@ -5,14 +5,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { availabilityText, type CheckAvailabilityResponse } from "./availability.js";
-
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-const BASE_URL = process.env.RENTX_API_URL || "https://api.rentx.ro/api";
-const REQUEST_TIMEOUT_MS = 15_000;
+import { apiGet } from "./api.js";
+import { availabilityText } from "./availability.js";
+import { nextDay, periodProblem, today } from "./dates.js";
 
 // ---------------------------------------------------------------------------
 // Romanian cities — top 30 with lat/lng
@@ -77,6 +72,11 @@ const VALID_CATEGORIES = [
   "medical-equipment",
   "home-household",
   "garden-outdoor",
+  "fashion-clothing",
+  "baby-children",
+  "musical-instruments",
+  "travel-car-accessories",
+  "others",
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -126,42 +126,9 @@ function getBoundaries(lat: number, lng: number, radiusKm: number = 25) {
   };
 }
 
-/** Make an HTTP request with timeout. */
-async function apiRequest<T>(
-  url: string,
-  options?: RequestInit
-): Promise<T | null> {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      REQUEST_TIMEOUT_MS
-    );
-
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(options?.headers || {}),
-      },
-    });
-
-    clearTimeout(timeout);
-
-    if (!response.ok) {
-      console.error(
-        `API error: ${response.status} ${response.statusText} — ${url}`
-      );
-      return null;
-    }
-
-    return (await response.json()) as T;
-  } catch (err) {
-    console.error(`Request failed for ${url}:`, err);
-    return null;
-  }
+/** One tool's answer. */
+function textResult(text: string) {
+  return { content: [{ type: "text" as const, text }] };
 }
 
 /** Slugify a string for URL building. */
@@ -190,7 +157,6 @@ interface CarInfo {
 interface SearchListing {
   Id: string;
   Title: string;
-  Description?: string;
   Price: number;
   City: string;
   ImageUrls?: string[];
@@ -201,6 +167,13 @@ interface SearchListing {
   TotalRents?: number;
   Owner?: string;
   Car?: CarInfo;
+  /** false = it can't be booked for the searched days (the search returns those too, after the free ones). */
+  IsAvailableForRange?: boolean;
+}
+
+interface SearchResult {
+  AreaItems: SearchListing[];
+  ProximityItems: SearchListing[];
 }
 
 interface TopBooking {
@@ -214,9 +187,11 @@ interface TopBooking {
   OwnerUsername?: string;
 }
 
-interface ApiResponse<T> {
-  Success: boolean;
-  Data: T;
+interface Category {
+  Id: string;
+  Key: string;
+  Name: string;
+  SubCategories?: { Name: string }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -309,6 +284,11 @@ function formatTopBooking(item: TopBooking, index: number): string {
 // MCP Server
 // ---------------------------------------------------------------------------
 
+const MAX_SEARCH_RESULTS = 10;
+const MAX_SUGGESTIONS = 20;
+const COULD_NOT_SEARCH =
+  "Could not search RentX.ro right now. This does not mean that there are no listings. Please try again in a minute.";
+
 function createServer() {
   const server = new McpServer({
     name: "rentx",
@@ -330,11 +310,11 @@ server.registerTool(
       startDate: z
         .string()
         .optional()
-        .describe("Start date in YYYY-MM-DD format"),
+        .describe("Start date in YYYY-MM-DD format. With both dates, only listings that can be booked then are returned"),
       endDate: z
         .string()
         .optional()
-        .describe("End date in YYYY-MM-DD format"),
+        .describe("End date in YYYY-MM-DD format, after the start date"),
       category: z
         .enum(VALID_CATEGORIES)
         .optional()
@@ -391,84 +371,51 @@ server.registerTool(
       };
     }
 
-    const boundaries = getBoundaries(coords.lat, coords.lng);
+    // The API needs both days. Without a full period: one day, from the given start or from today.
+    const start = startDate ?? today();
+    const end = endDate ?? nextDay(start);
+    const problem = periodProblem(start, end);
+    if (problem) return textResult(problem);
 
-    // Build request body
-    const body: Record<string, unknown> = {
-      northLat: boundaries.northLat,
-      southLat: boundaries.southLat,
-      eastLng: boundaries.eastLng,
-      westLng: boundaries.westLng,
-    };
+    const query = new URLSearchParams({ startDate: start, endDate: end, pageSize: String(MAX_SEARCH_RESULTS) });
+    for (const [side, value] of Object.entries(getBoundaries(coords.lat, coords.lng))) query.set(side, String(value));
+    if (keyword) query.set("KeywordSearch", keyword);
 
-    if (startDate) body.startDate = startDate;
-    if (endDate) body.endDate = endDate;
-    if (category) body.category = category;
-
-    const result = await apiRequest<ApiResponse<SearchListing[]>>(
-      `${BASE_URL}/bookings/GetAllByCoordinates`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      }
-    );
-
-    if (!result || !result.Success || !result.Data) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `No rental listings found near ${city}. Try a different city or broader search.`,
-          },
-        ],
-      };
+    if (category) {
+      // The search takes the category's id
+      const categories = await apiGet<Category[]>("/categories/GetAll");
+      if (!categories) return textResult(COULD_NOT_SEARCH);
+      const id = categories.Data.find((c) => c.Key === category)?.Id;
+      if (!id) return textResult(`There is no category "${category}" on RentX.ro right now. Use get_categories to see the categories.`);
+      query.set("category", id);
     }
 
-    let listings = result.Data;
+    const result = await apiGet<SearchResult>(`/bookings/GetInAreaByCategory?${query}`);
+    if (!result) return textResult(COULD_NOT_SEARCH);
 
-    // Client-side keyword filter
-    if (keyword) {
-      const kw = keyword.toLowerCase();
-      listings = listings.filter(
-        (item) =>
-          (item.Title && item.Title.toLowerCase().includes(kw)) ||
-          (item.Description && item.Description.toLowerCase().includes(kw)) ||
-          (item.CategoryName &&
-            item.CategoryName.toLowerCase().includes(kw)) ||
-          (item.Car &&
-            `${item.Car.Make || ""} ${item.Car.Model || ""}`
-              .toLowerCase()
-              .includes(kw))
+    const found = [...result.Data.AreaItems, ...result.Data.ProximityItems];
+    if (found.length === 0) {
+      return textResult(
+        `No rental listings matched your search near ${city}.${keyword ? ` Keyword: "${keyword}"` : ""}${category ? ` Category: ${category}` : ""}`
       );
     }
 
-    // Limit results
-    listings = listings.slice(0, 10);
-
+    // Asked for a period: only what can be booked then. Otherwise everything, and a listing that is not free on that day says so.
+    const hasPeriod = Boolean(startDate && endDate);
+    const isFree = (item: SearchListing) => item.IsAvailableForRange === true;
+    const listings = hasPeriod ? found.filter(isFree) : found;
     if (listings.length === 0) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `No rental listings matched your search near ${city}.${keyword ? ` Keyword: "${keyword}"` : ""}${category ? ` Category: ${category}` : ""}`,
-          },
-        ],
-      };
+      return textResult(`There are rental listings near ${city} that match, but none can be booked from ${start} to ${end}. Try other dates.`);
     }
 
-    const header = `Found ${listings.length} rental listing(s) near ${city}:`;
+    const header = hasPeriod
+      ? `Found ${listings.length} rental listing(s) near ${city}, available from ${start} to ${end}:`
+      : `Found ${listings.length} rental listing(s) near ${city} (no full period was given, so availability is for ${start} to ${end}):`;
     const formatted = listings
-      .map((item, i) => formatListing(item, i + 1))
+      .map((item, i) => formatListing(item, i + 1) + (isFree(item) ? "" : `\n   NOT available from ${start} to ${end}`))
       .join("\n\n");
 
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `${header}\n\n${formatted}`,
-        },
-      ],
-    };
+    return textResult(`${header}\n\n${formatted}`);
   }
 );
 
@@ -490,34 +437,20 @@ server.registerTool(
   async ({ limit }) => {
     const pageSize = limit ?? 10;
 
-    const result = await apiRequest<ApiResponse<TopBooking[]>>(
-      `${BASE_URL}/bookings/GetTopBookings?Page=1&PageSize=${pageSize}`
+    // One page of the list: the listings are in its own Data
+    const result = await apiGet<{ Data: TopBooking[] }>(
+      `/bookings/GetTopBookings?Page=1&PageSize=${pageSize}`
     );
+    const listings = result?.Data.Data;
 
-    if (!result || !result.Success || !result.Data || result.Data.length === 0) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: "Could not retrieve popular listings at this time. Please try again later.",
-          },
-        ],
-      };
+    if (!listings || listings.length === 0) {
+      return textResult("Could not retrieve popular listings at this time. Please try again later.");
     }
 
-    const header = `Top ${result.Data.length} popular rental listing(s) on RentX.ro:`;
-    const formatted = result.Data.map((item, i) =>
-      formatTopBooking(item, i + 1)
-    ).join("\n\n");
+    const header = `Top ${listings.length} popular rental listing(s) on RentX.ro:`;
+    const formatted = listings.map((item, i) => formatTopBooking(item, i + 1)).join("\n\n");
 
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `${header}\n\n${formatted}`,
-        },
-      ],
-    };
+    return textResult(`${header}\n\n${formatted}`);
   }
 );
 
@@ -538,32 +471,14 @@ server.registerTool(
     },
   },
   async ({ listingId, startDate, endDate }) => {
-    // Basic date validation
-    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-    if (!dateRegex.test(startDate) || !dateRegex.test(endDate)) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: "Invalid date format. Please use YYYY-MM-DD.",
-          },
-        ],
-      };
-    }
+    const problem = periodProblem(startDate, endDate);
+    if (problem) return textResult(problem);
 
-    const url = `${BASE_URL}/reservations/CheckAvailability?bookingId=${encodeURIComponent(listingId)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`;
+    const query = new URLSearchParams({ bookingId: listingId, startDate, endDate });
+    // Data = true means the listing is NOT available (see availability.ts). Never from memory: it can be taken in the meantime.
+    const result = await apiGet<boolean>(`/reservations/CheckAvailability?${query}`, { remember: false });
 
-    // Data = true means the listing is NOT available (see availability.ts).
-    const result = await apiRequest<CheckAvailabilityResponse>(url);
-
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: availabilityText(result, startDate, endDate),
-        },
-      ],
-    };
+    return textResult(availabilityText(result, startDate, endDate));
   }
 );
 
@@ -574,29 +489,15 @@ server.registerTool(
     description: "Get all rental categories available on RentX.ro",
   },
   async () => {
-    const result = await apiRequest<ApiResponse<unknown>>(
-      `${BASE_URL}/categories/GetAll`
-    );
+    const result = await apiGet<Category[]>("/categories/GetAll");
+    if (!result) return textResult("Could not retrieve categories. Please try again later.");
 
-    if (!result || !result.Success || !result.Data) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: "Could not retrieve categories. Please try again later.",
-          },
-        ],
-      };
-    }
+    const categories = result.Data.map((c, i) => {
+      const kinds = (c.SubCategories ?? []).map((s) => s.Name).join(", ");
+      return `${i + 1}. ${c.Name} (${c.Key})${kinds ? `: ${kinds}` : ""}`;
+    });
 
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `RentX.ro categories:\n\n${JSON.stringify(result.Data, null, 2)}`,
-        },
-      ],
-    };
+    return textResult(`RentX.ro categories (the word in brackets is the category for search_rentals):\n\n${categories.join("\n")}`);
   }
 );
 
@@ -614,33 +515,14 @@ server.registerTool(
     },
   },
   async ({ query }) => {
-    const url = `${BASE_URL}/bookings/GetKeywordSuggestions?query=${encodeURIComponent(query)}`;
+    const result = await apiGet<{ Suggestions: string[] }>(`/bookings/GetKeywordSuggestions?query=${encodeURIComponent(query)}`);
+    if (!result) return textResult("Could not get suggestions right now. Please try again in a minute.");
 
-    const result = await apiRequest<ApiResponse<string[]>>(url);
+    // Titles come first, then every single word that matches: often hundreds
+    const suggestions = result.Data.Suggestions.slice(0, MAX_SUGGESTIONS);
+    if (suggestions.length === 0) return textResult(`No suggestions found for "${query}".`);
 
-    if (!result || !result.Success || !result.Data || result.Data.length === 0) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `No suggestions found for "${query}".`,
-          },
-        ],
-      };
-    }
-
-    const suggestions = result.Data.map(
-      (s: string, i: number) => `${i + 1}. ${s}`
-    ).join("\n");
-
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `Search suggestions for "${query}":\n\n${suggestions}`,
-        },
-      ],
-    };
+    return textResult(`Search suggestions for "${query}":\n\n${suggestions.map((s, i) => `${i + 1}. ${s}`).join("\n")}`);
   }
 );
 

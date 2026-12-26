@@ -1,0 +1,130 @@
+// The built server (dist/index.js) as an assistant talks to it, against a small stand-in for the RentX API on this PC.
+// The stand-in answers in the shapes of the real API and records what it was asked. Nothing here calls the internet.
+import { spawn } from "node:child_process";
+import http from "node:http";
+import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
+
+const ENTRY = process.env.MCP_ENTRY ?? fileURLToPath(new URL("../dist/index.js", import.meta.url));
+
+export const VEHICLES_ID = "00000000-0000-4000-8000-0000000000c1";
+export const TOOLS_ID = "00000000-0000-4000-8000-0000000000c2";
+const OWNER_ID = "00000000-0000-4000-8000-0000000000aa";
+
+const listing = (n, title, category, price, extra = {}) => ({
+  Id: `00000000-0000-4000-8000-00000000000${n}`,
+  Title: title,
+  Description: null,
+  Price: price,
+  City: "Iași",
+  CategoryName: category,
+  ReviewRate: 0,
+  NumberOfReviews: 0,
+  TotalRents: 0,
+  OwnerId: OWNER_ID,
+  Owner: "Ana P",
+  Coordinates: { Lat: 47.123333, Lng: 27.556667 },
+  Car: null,
+  ...extra,
+});
+
+export const DRILL = listing(1, "Bormașină cu percuție", "tools-equipment", 80);
+export const CAR = listing(2, "Dacia Logan 2020", "vehicles", 150, {
+  Car: { Make: "Dacia", Model: "Logan", Year: 2020, Seats: 5, FuelType: 1, TransmisionType: 0 },
+});
+/** Somebody rents the car on these days (the end day is free again). */
+export const CAR_TAKEN = { start: "2031-05-10", end: "2031-05-14" };
+
+const ok = (Data) => ({ Success: true, Data, Errors: [] });
+
+function answer(path, query) {
+  const route = path.toLowerCase();
+  const [start, end] = [query.get("startDate") ?? "0001-01-01", query.get("endDate") ?? "0001-01-01"];
+  const carIsTaken = start < CAR_TAKEN.end && end > CAR_TAKEN.start;
+
+  if (route === "/api/categories/getall") {
+    return ok([
+      { Id: VEHICLES_ID, Key: "vehicles", Name: "Vehicule", Description: "", Icon: "", Priority: 1, ItemCount: 0, SubCategories: [{ Id: OWNER_ID, CategoryId: VEHICLES_ID, Key: "minibuses", Name: "Microbuze", Icon: "" }] },
+      { Id: TOOLS_ID, Key: "tools-equipment", Name: "Unelte & echipamente", Description: "", Icon: "", Priority: 2, ItemCount: 0, SubCategories: [] },
+    ]);
+  }
+  if (route === "/api/bookings/getinareabycategory") {
+    const inArea = Number(query.get("southLat")) < 47.12 && Number(query.get("northLat")) > 47.13;
+    const word = query.get("KeywordSearch")?.toLowerCase();
+    // Without days the API reads the year 0001 and leaves out every listing.
+    const found = start < "2000" || !inArea ? [] : [DRILL, CAR]
+      .filter((l) => !query.get("category") || query.get("category") === (l === CAR ? VEHICLES_ID : TOOLS_ID))
+      .filter((l) => !word || l.Title.toLowerCase().includes(word))
+      .map((l) => (l === CAR && carIsTaken ? { ...l, IsAvailableForRange: false, UnavailableReason: 2 } : { ...l, IsAvailableForRange: true, UnavailableReason: null }))
+      .sort((a, b) => Number(b.IsAvailableForRange) - Number(a.IsAvailableForRange))
+      .slice(0, Number(query.get("pageSize") ?? 1000));
+    return ok({ AreaItems: found, ProximityItems: [], Pins: [], TotalAreaCount: found.length, TotalProximityCount: 0, Facets: [] });
+  }
+  if (route === "/api/bookings/gettopbookings") {
+    const top = [DRILL, CAR].map((l) => ({ BookingId: l.Id, Title: l.Title, Rating: 0, City: l.City, BookingLocation: "Iași, RO", Price: l.Price, NumberOfTrips: 0, NumberOfReviews: 0, OwnerUsername: l.Owner, CategoryName: l.CategoryName }));
+    return ok({ Page: 1, PageSize: Number(query.get("PageSize")), TotalCount: 2, TotalPages: 1, Data: top.slice(0, Number(query.get("PageSize"))) });
+  }
+  if (route === "/api/bookings/getkeywordsuggestions") {
+    const word = query.get("query");
+    const suggestions = word === "nimic" ? [] : Array.from({ length: 296 }, (_, i) => `${word} ${i + 1}`);
+    return ok({ Suggestions: suggestions, Query: word, Count: suggestions.length });
+  }
+  if (route === "/api/reservations/checkavailability") {
+    const id = query.get("bookingId");
+    if (id !== CAR.Id && id !== DRILL.Id) return { status: 404, Success: false, Data: true, Errors: ["no listing"] };
+    if (start >= end) return { Success: false, Data: true, Errors: ["the start must be before the end"] };
+    return ok(id === CAR.Id && carIsTaken);
+  }
+  return undefined;
+}
+
+/** mode: "ok", a number (that HTTP status), "failure" (200 with Success = false), "silent" (never answers), "stuck" (stops in the middle). */
+export async function startFakeApi() {
+  const fake = { mode: "ok", asked: [], url: "", close: () => server.closeAllConnections() ?? server.close() };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    fake.asked.push({ method: req.method, route: url.pathname.split("/").pop().toLowerCase(), query: url.searchParams });
+    if (fake.mode === "silent") return;
+    if (fake.mode === "stuck") return void res.writeHead(200, { "Content-Type": "application/json" }).write('{"Success":');
+    const send = (status, body) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+    if (typeof fake.mode === "number") return send(fake.mode, { Success: false, Data: null, Errors: ["x"] });
+    if (fake.mode === "failure") return send(200, { Success: false, Data: null, Errors: ["x"] });
+    const body = req.method === "GET" ? answer(url.pathname, url.searchParams) : undefined;
+    return body ? send(body.status ?? 200, body) : send(404, {});
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  fake.url = `http://127.0.0.1:${server.address().port}/api`;
+  return fake;
+}
+
+const freePort = () => new Promise((resolve) => {
+  const probe = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
+
+/** Starts the built server against apiUrl. tool(name, args) = one tool call, its text back. */
+export async function startServer(apiUrl) {
+  const port = await freePort();
+  const child = spawn(process.execPath, [ENTRY], { env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, PORT: String(port), RENTX_API_URL: apiUrl }, stdio: "ignore", windowsHide: true });
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(`${base}/health`).then((r) => r.ok, () => false)) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return {
+    stop: () => child.kill(),
+    async tool(name, args = {}) {
+      const response = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const raw = await response.text();
+      const message = JSON.parse(raw.startsWith("{") ? raw : raw.split(/\r?\n/).find((l) => l.startsWith("data:")).slice(5));
+      if (message.error) return `ERROR ${message.error.message}`;
+      return message.result.content.map((c) => c.text).join("\n");
+    },
+  };
+}

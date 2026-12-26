@@ -21,9 +21,11 @@ Search listings near a Romanian city. Supports 30 major cities with fuzzy matchi
 **Inputs:**
 - `city` (required) — Romanian city name (e.g. "București", "Cluj-Napoca", "Timisoara")
 - `startDate` (optional) — Start date, YYYY-MM-DD
-- `endDate` (optional) — End date, YYYY-MM-DD
-- `category` (optional) — One of: `vehicles`, `sports-equipment`, `tools-equipment`, `appliances-electronics`, `events-parties`, `medical-equipment`, `home-household`, `garden-outdoor`
+- `endDate` (optional) — End date, YYYY-MM-DD, after the start date
+- `category` (optional) — One of: `vehicles`, `sports-equipment`, `tools-equipment`, `appliances-electronics`, `events-parties`, `medical-equipment`, `home-household`, `garden-outdoor`, `fashion-clothing`, `baby-children`, `musical-instruments`, `travel-car-accessories`, `others`
 - `keyword` (optional) — Free-text keyword filter
+
+Returns at most 10 listings. With both dates, only listings that can be booked for the whole period. Without a full period it looks at one day (the start date, or today) and marks the listings that are not free on it.
 
 ### get_popular_rentals
 
@@ -35,16 +37,22 @@ Search listings near a Romanian city. Supports 30 major cities with fuzzy matchi
 **Inputs:**
 - `listingId` (required) — The listing GUID
 - `startDate` (required) — YYYY-MM-DD
-- `endDate` (required) — YYYY-MM-DD
+- `endDate` (required) — YYYY-MM-DD, after the start date
 
 ### get_categories
 
-No inputs. Returns the full category hierarchy.
+No inputs. Returns every category with its key (the `category` of `search_rentals`) and what it holds.
 
 ### search_suggestions
 
 **Inputs:**
 - `query` (required) — Text to get autocomplete suggestions for
+
+Returns at most 20 suggestions.
+
+### Limits
+
+Every question to RentX.ro stops after 15 seconds. One server asks at most 60 questions a minute and repeats an answer from memory for up to a minute (never for `check_availability`). When RentX.ro cannot be asked, the tools answer "Could not …": that never means that nothing was found or that a listing is free.
 
 ## Installation
 
