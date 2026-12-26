@@ -1,6 +1,6 @@
 /** Today in Romania, YYYY-MM-DD (the hosted server's own clock is UTC). */
-export function today(): string {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Bucharest" }).format(new Date());
+export function today(now = new Date()): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Bucharest" }).format(now);
 }
 
 export function nextDay(day: string): string {

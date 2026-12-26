@@ -3,7 +3,8 @@ import type { ApiResponse } from "./api.js";
 /**
  * The check_availability tool's answer. NOTE: Data of GET api/Reservations/CheckAvailability is "is unavailable": true means the listing can
  * NOT be booked for the dates (already booked, listing not bookable, dates outside the owner's window), false means it can be booked. Only
- * false reports the listing as available, so a booked listing is never called free. null = the API gave no usable answer.
+ * false reports the listing as available, so a booked listing is never called free. The owner's notice time and shortest and longest rental
+ * are not looked at here, only when booking. null = the API gave no usable answer.
  */
 export function availabilityText(
   result: ApiResponse<boolean | null | undefined> | null,
@@ -15,7 +16,7 @@ export function availabilityText(
   }
 
   if (result.Data === false) {
-    return `The listing is AVAILABLE from ${startDate} to ${endDate}. You can proceed to book it on RentX.ro.`;
+    return `The listing is AVAILABLE from ${startDate} to ${endDate}. You can proceed to book it on RentX.ro, which also checks how much notice the owner needs and the shortest and longest rental.`;
   }
 
   return `The listing is NOT available for the requested dates (${startDate} to ${endDate}). Try different dates.`;

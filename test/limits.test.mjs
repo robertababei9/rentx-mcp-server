@@ -1,6 +1,7 @@
 // When the API cannot be asked: "could not ... right now", never "nothing found" and never "available". And how much one server may ask it.
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { connect } from "node:net";
 import { CAR, DRILL, startFakeApi, startServer } from "./support.mjs";
 
 const DAYS = { startDate: "2031-06-01", endDate: "2031-06-03" };
@@ -32,7 +33,7 @@ beforeEach(async () => {
 });
 after(() => server?.stop());
 
-for (const mode of [500, 503, 429, "failure"]) {
+for (const mode of [500, 503, 429, "failure", "empty"]) {
   test(`the API answers ${mode}: every tool says it could not ask`, async () => {
     api.mode = mode;
     for (const [name, args] of CALLS) saysItCouldNot(await server.tool(name, args), `${name} ${mode}`);
@@ -63,6 +64,32 @@ test("the API is silent, or stops in the middle of an answer: every tool gives u
       ownApi.close();
     }
   }));
+});
+
+test("a search by category is two questions, and still gives up after 15 seconds", { timeout: 60_000 }, async () => {
+  api.mode = "slow";
+  const from = Date.now();
+  saysItCouldNot(await server.tool("search_rentals", { city: "Iași", category: "vehicles", ...DAYS }));
+  assert.ok(Date.now() - from < 17_000, `${Date.now() - from} ms`);
+});
+
+/** Sends a piece of a request and answers what came back until the connection closed. */
+const sendRaw = (text, hangUp) => new Promise((resolve) => {
+  let back = "";
+  const socket = connect(server.port, "127.0.0.1", () => socket.write(text, () => hangUp && setTimeout(() => socket.destroy(), 100)));
+  socket.on("data", (data) => (back += data)).on("error", () => {}).on("close", () => resolve(back));
+});
+
+test("a caller who hangs up in the middle of a question does not stop the server", async () => {
+  await sendRaw("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"json", true);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.match(await server.tool("get_categories"), /vehicles/);
+});
+
+test("a question larger than 1 MB is refused", async () => {
+  const response = await fetch(`http://127.0.0.1:${server.port}/mcp`, { method: "POST", headers: { "Content-Type": "application/json" }, body: `"${"x".repeat(1_100_000)}"` }).catch(() => null);
+  assert.ok(!response || response.status === 413, `${response?.status}`);
+  assert.match(await server.tool("get_categories"), /vehicles/);
 });
 
 test("the same search again within a minute is answered from memory, also when both come at once", async () => {

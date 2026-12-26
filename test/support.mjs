@@ -35,6 +35,8 @@ export const CAR = listing(2, "Dacia Logan 2020", "vehicles", 150, {
 /** Found only by a word of their descriptions ("mai multe", "de"): what a real search is full of. */
 export const COMPACTOR = listing(3, "Mai compactor – Iași", "tools-equipment", 120);
 const SPEAKERS = Array.from({ length: 12 }, (_, i) => ({ ...listing(4, `Boxă portabilă ${i + 1}`, "events-parties", 40), hidden: "mai multe boxe de petrecere" }));
+const CRATES = Array.from({ length: 12 }, (_, i) => ({ ...listing(5, `Ladă de lemn ${i + 1}`, "others", 10), hidden: "bună și pentru capsule" }));
+export const ESPRESSO = listing(6, "Espressor cafea", "appliances-electronics", 60);
 /** Somebody rents the car on these days (the end day is free again). */
 export const CAR_TAKEN = { start: "2031-05-10", end: "2031-05-14" };
 
@@ -55,7 +57,7 @@ function answer(path, query) {
     const inArea = Number(query.get("southLat")) < 47.12 && Number(query.get("northLat")) > 47.13;
     // Any of the words is enough, in the title or in the description, as in the real search; the order is not by how well they match.
     const words = query.get("KeywordSearch")?.toLowerCase().split(" ");
-    const all = words ? [...SPEAKERS, DRILL, CAR, COMPACTOR] : [DRILL, CAR];
+    const all = words ? [...SPEAKERS, ...CRATES, DRILL, CAR, COMPACTOR, ESPRESSO] : [DRILL, CAR];
     // Without days the API reads the year 0001 and leaves out every listing.
     const found = start < "2000" || !inArea ? [] : all
       .filter((l) => !query.get("category") || query.get("category") === (l === CAR ? VEHICLES_ID : TOOLS_ID))
@@ -63,7 +65,9 @@ function answer(path, query) {
       .map((l) => (l === CAR && carIsTaken ? { ...l, IsAvailableForRange: false, UnavailableReason: 2 } : { ...l, IsAvailableForRange: true, UnavailableReason: null }))
       .sort((a, b) => Number(b.IsAvailableForRange) - Number(a.IsAvailableForRange))
       .slice(0, Number(query.get("pageSize") ?? 1000));
-    return ok({ AreaItems: found, ProximityItems: [], Pins: [], TotalAreaCount: found.length, TotalProximityCount: 0, Facets: [] });
+    // Two lists: the asked area and what is just outside it
+    const near = found.filter((l) => l.Id === COMPACTOR.Id);
+    return ok({ AreaItems: found.filter((l) => !near.includes(l)), ProximityItems: near, Pins: [], TotalAreaCount: found.length, TotalProximityCount: 0, Facets: [] });
   }
   if (route === "/api/bookings/gettopbookings") {
     const top = [DRILL, CAR].map((l) => ({ BookingId: l.Id, Title: l.Title, Rating: 0, City: l.City, BookingLocation: "Iași, RO", Price: l.Price, NumberOfTrips: 0, NumberOfReviews: 0, OwnerUsername: l.Owner, CategoryName: l.CategoryName }));
@@ -71,7 +75,7 @@ function answer(path, query) {
   }
   if (route === "/api/bookings/getkeywordsuggestions") {
     const word = query.get("query");
-    const suggestions = word === "nimic" ? [] : Array.from({ length: 296 }, (_, i) => `${word} ${i + 1}`);
+    const suggestions = word === "nimic" ? [] : word === "07" ? ["Volvo 07", "0755123456", "0755-123-456"] : Array.from({ length: 296 }, (_, i) => `${word} ${i + 1}`);
     return ok({ Suggestions: suggestions, Query: word, Count: suggestions.length });
   }
   if (route === "/api/reservations/checkavailability") {
@@ -83,16 +87,18 @@ function answer(path, query) {
   return undefined;
 }
 
-/** mode: "ok", a number (that HTTP status), "failure" (200 with Success = false), "silent" (never answers), "stuck" (stops in the middle). */
+/** mode: "ok", a number (that HTTP status), "failure" (200 with Success = false), "empty" (Success without Data), "slow" (10 seconds each), "silent" (never answers), "stuck" (stops in the middle). */
 export async function startFakeApi() {
   const fake = { mode: "ok", asked: [], url: "", close: () => server.closeAllConnections() ?? server.close() };
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     fake.asked.push({ method: req.method, route: url.pathname.split("/").pop().toLowerCase(), query: url.searchParams });
     if (fake.mode === "silent") return;
     if (fake.mode === "stuck") return void res.writeHead(200, { "Content-Type": "application/json" }).write('{"Success":');
     const send = (status, body) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
     if (typeof fake.mode === "number") return send(fake.mode, { Success: false, Data: null, Errors: ["x"] });
+    if (fake.mode === "slow") await new Promise((resolve) => setTimeout(resolve, 10_000));
+    if (fake.mode === "empty") return send(200, { Success: true, Data: null, Errors: [] });
     if (fake.mode === "failure") return send(200, { Success: false, Data: null, Errors: ["x"] });
     const body = req.method === "GET" ? answer(url.pathname, url.searchParams) : undefined;
     return body ? send(body.status ?? 200, body) : send(404, {});
@@ -119,6 +125,7 @@ export async function startServer(apiUrl) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return {
+    port,
     stop: () => child.kill(),
     async tool(name, args = {}) {
       const response = await fetch(`${base}/mcp`, {

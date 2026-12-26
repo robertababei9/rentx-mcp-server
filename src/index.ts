@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { apiGet } from "./api.js";
+import { apiGet, TIME_LIMIT_MS } from "./api.js";
 import { availabilityText } from "./availability.js";
 import { nextDay, periodProblem, today } from "./dates.js";
 
@@ -96,13 +96,14 @@ function plainText(input: string): string {
 
 function lookupCity(input: string): CityCoords | null {
   const key = plainText(input);
+  if (!key) return null;
 
   // Direct match
-  if (ROMANIAN_CITIES[key]) return ROMANIAN_CITIES[key];
+  if (Object.hasOwn(ROMANIAN_CITIES, key)) return ROMANIAN_CITIES[key];
 
   // Match with dashes instead of spaces
   const dashed = key.replace(/ /g, "-");
-  if (ROMANIAN_CITIES[dashed]) return ROMANIAN_CITIES[dashed];
+  if (Object.hasOwn(ROMANIAN_CITIES, dashed)) return ROMANIAN_CITIES[dashed];
 
   // Partial / starts-with match
   for (const [cityKey, coords] of Object.entries(ROMANIAN_CITIES)) {
@@ -295,6 +296,8 @@ const MAX_SEARCH_RESULTS = 10;
 /** The most the API answers. It does not order by how well the words match, so the best of these are shown. */
 const SEARCH_PAGE_SIZE = 50;
 const MAX_SUGGESTIONS = 20;
+/** Any one word is enough for the search, so these would find most of the site. */
+const SMALL_WORDS = new Set("de la cu si in din pe pt pentru un o sau mai a al the for and of to with or".split(" "));
 const COULD_NOT_SEARCH =
   "Could not search RentX.ro right now. This does not mean that there are no listings. Please try again in a minute.";
 
@@ -388,21 +391,22 @@ server.registerTool(
 
     const query = new URLSearchParams({ startDate: start, endDate: end, pageSize: String(SEARCH_PAGE_SIZE) });
     for (const [side, value] of Object.entries(getBoundaries(coords.lat, coords.lng))) query.set(side, String(value));
-    // Any one word is enough for the API, so "de" or "la" would find most of the site
-    const words = (keyword ?? "").split(/\s+/).filter(Boolean);
-    const longWords = words.filter((word) => word.length > 2);
-    if (words.length > 0) query.set("KeywordSearch", (longWords.length > 0 ? longWords : words).join(" "));
+    const allWords = (keyword ?? "").split(/\s+/).filter(Boolean);
+    const mainWords = allWords.filter((word) => !SMALL_WORDS.has(plainText(word)));
+    const words = mainWords.length > 0 ? mainWords : allWords;
+    if (words.length > 0) query.set("KeywordSearch", words.join(" "));
 
+    const deadline = Date.now() + TIME_LIMIT_MS;
     if (category) {
       // The search takes the category's id
-      const categories = await apiGet<Category[]>("/categories/GetAll");
+      const categories = await apiGet<Category[]>("/categories/GetAll", { deadline });
       if (!categories) return textResult(COULD_NOT_SEARCH);
       const id = categories.Data.find((c) => c.Key === category)?.Id;
       if (!id) return textResult(`There is no category "${category}" on RentX.ro right now. Use get_categories to see the categories.`);
       query.set("category", id);
     }
 
-    const result = await apiGet<SearchResult>(`/bookings/GetInAreaByCategory?${query}`);
+    const result = await apiGet<SearchResult>(`/bookings/GetInAreaByCategory?${query}`, { deadline });
     if (!result) return textResult(COULD_NOT_SEARCH);
 
     const found = [...result.Data.AreaItems, ...result.Data.ProximityItems];
@@ -415,9 +419,9 @@ server.registerTool(
     // Asked for a period: only what can be booked then. Otherwise everything, and a listing that is not free on that day says so.
     const hasPeriod = Boolean(startDate && endDate);
     const isFree = (item: SearchListing) => item.IsAvailableForRange === true;
-    const wordsInTitle = (item: SearchListing) => words.filter((word) => plainText(item.Title).includes(plainText(word))).length;
+    const inTitle = (item: SearchListing, of: string[]) => of.filter((word) => plainText(item.Title).includes(plainText(word))).length;
     const listings = (hasPeriod ? found.filter(isFree) : found)
-      .sort((a, b) => Number(isFree(b)) - Number(isFree(a)) || wordsInTitle(b) - wordsInTitle(a))
+      .sort((a, b) => Number(isFree(b)) - Number(isFree(a)) || inTitle(b, words) - inTitle(a, words) || inTitle(b, allWords) - inTitle(a, allWords))
       .slice(0, MAX_SEARCH_RESULTS);
     if (listings.length === 0) {
       return textResult(`There are rental listings near ${city} that match, but none can be booked from ${start} to ${end}. Try other dates.`);
@@ -443,6 +447,7 @@ server.registerTool(
     inputSchema: {
       limit: z
         .number()
+        .int()
         .min(1)
         .max(50)
         .optional()
@@ -533,8 +538,8 @@ server.registerTool(
     const result = await apiGet<{ Suggestions: string[] }>(`/bookings/GetKeywordSuggestions?query=${encodeURIComponent(query)}`);
     if (!result) return textResult("Could not get suggestions right now. Please try again in a minute.");
 
-    // Titles come first, then every single word that matches: often hundreds
-    const suggestions = result.Data.Suggestions.slice(0, MAX_SUGGESTIONS);
+    // Titles come first, then every single word of the descriptions that matches: often hundreds, and possibly a phone number
+    const suggestions = result.Data.Suggestions.filter((s) => s.replace(/\D/g, "").length < 9).slice(0, MAX_SUGGESTIONS);
     if (suggestions.length === 0) return textResult(`No suggestions found for "${query}".`);
 
     return textResult(`Search suggestions for "${query}":\n\n${suggestions.map((s, i) => `${i + 1}. ${s}`).join("\n")}`);
@@ -556,10 +561,22 @@ export function createSandboxServer() {
 // HTTP entrypoint (when PORT env var is set — for public hosting)
 // ---------------------------------------------------------------------------
 
+/** Far more than any question to these tools needs. */
+const MAX_BODY_BYTES = 1_000_000;
+
 async function startHttpServer() {
   const port = parseInt(process.env.PORT || "3000", 10);
 
-  const httpServer = http.createServer(async (req, res) => {
+  const httpServer = http.createServer((req, res) => {
+    // A caller who hangs up in the middle of a question ends here: uncaught, it would stop the whole server
+    answerHttp(req, res).catch((err) => {
+      console.error("Request failed:", err);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+  });
+
+  async function answerHttp(req: http.IncomingMessage, res: http.ServerResponse) {
     // CORS — allow any AI assistant or browser to call this endpoint
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
@@ -589,7 +606,14 @@ async function startHttpServer() {
 
       if (req.method === "POST") {
         const chunks: Buffer[] = [];
+        let size = 0;
         for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (size > MAX_BODY_BYTES) {
+            res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
+            res.end(JSON.stringify({ error: "Request too large" }));
+            return;
+          }
           chunks.push(chunk as Buffer);
         }
         const raw = Buffer.concat(chunks).toString("utf-8");
@@ -615,7 +639,7 @@ async function startHttpServer() {
 
     res.writeHead(404, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "Not found" }));
-  });
+  }
 
   httpServer.listen(port, () => {
     console.log(`RentX MCP HTTP server listening on port ${port}`);

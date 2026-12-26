@@ -1,7 +1,8 @@
 // The five tools, called as an assistant calls them, against answers in the real API's shapes (see support.mjs).
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { CAR, CAR_TAKEN, COMPACTOR, DRILL, VEHICLES_ID, startFakeApi, startServer } from "./support.mjs";
+import { nextDay, today } from "../dist/dates.js";
+import { CAR, CAR_TAKEN, COMPACTOR, DRILL, ESPRESSO, VEHICLES_ID, startFakeApi, startServer } from "./support.mjs";
 
 let api;
 let server;
@@ -40,10 +41,15 @@ test("search_rentals sends the days, the area, the word and a page size to the A
 });
 
 test("search_rentals puts the titles with most of the asked words first, and shows at most 10", async () => {
-  const text = await server.tool("search_rentals", { city: "Iași", keyword: "Mai compactor", ...FREE });
+  const text = await server.tool("search_rentals", { city: "Iași", keyword: "portabilă compactor iași", ...FREE });
   assert.match(text, /\n1\. Mai compactor – Iași\n/);
   assert.equal(text.match(/^\d+\. /gm).length, 10);
   assert.ok(text.includes(COMPACTOR.Id));
+});
+
+test("search_rentals: the small words of a sentence do not decide which title comes first", async () => {
+  const text = await server.tool("search_rentals", { city: "Iași", keyword: "espressor de cafea la capsule", ...FREE });
+  assert.ok(text.includes(ESPRESSO.Id) && text.includes("\n1. Espressor cafea\n"), text);
 });
 
 test("search_rentals does not search for the small words of a sentence", async () => {
@@ -53,7 +59,9 @@ test("search_rentals does not search for the small words of a sentence", async (
     return searches()[0].query.get("KeywordSearch");
   };
   assert.equal(await asked("aparat de cafea la capsule"), "aparat cafea capsule");
-  assert.equal(await asked("TV"), "TV"); // nothing else to search for
+  assert.equal(await asked("Mai compactor"), "compactor");
+  assert.equal(await asked("echipament DJ"), "echipament DJ"); // short, but it says what is meant
+  assert.equal(await asked("la"), "la"); // nothing else to search for
   assert.equal(await asked("  "), null);
 });
 
@@ -109,7 +117,9 @@ test("search_rentals with only a start day looks at that day and marks a taken l
 
 test("search_rentals: nothing found is a plain sentence", async () => {
   assert.match(await server.tool("search_rentals", { city: "Iași", keyword: "elicopter", ...FREE }), /^No rental listings matched your search near Iași\./);
-  assert.match(await server.tool("search_rentals", { city: "Atlantida" }), /^City "Atlantida" not found\. Supported cities: București/);
+  for (const city of ["Atlantida", "", " ", "constructor"]) {
+    assert.match(await server.tool("search_rentals", { city }), /^City ".*" not found\. Supported cities: București/, city);
+  }
 });
 
 test("no owner id, coordinates or address in the search", async () => {
@@ -132,6 +142,8 @@ for (const name of ["search_rentals", "check_availability"]) {
 test("check_availability: taken days are NOT available, free ones are, an unknown listing is neither", async () => {
   assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...TAKEN }), /NOT available/);
   assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...FREE }), /is AVAILABLE from 2031-06-01 to 2031-06-03/);
+  // The API does not look at these two here, only when the listing is booked
+  assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...FREE }), /notice.*shortest and longest rental/);
   assert.match(await server.tool("check_availability", { listingId: "not-an-id", ...FREE }), /^Could not check availability\./);
 });
 
@@ -139,6 +151,7 @@ test("get_popular_rentals lists the page's listings", async () => {
   const text = await server.tool("get_popular_rentals", { limit: 1 });
   assert.match(text, /^Top 1 popular rental listing\(s\) on RentX\.ro:\n\n1\. Bormașină cu percuție\n   Price: 80 RON\/day/);
   assert.ok(text.includes(DRILL.Id));
+  assert.match(await server.tool("get_popular_rentals", { limit: 1.5 }), /integer/);
 });
 
 test("get_categories: names and the keys search_rentals takes, not raw data", async () => {
@@ -153,4 +166,15 @@ test("search_suggestions: the first suggestions, not hundreds", async () => {
   assert.match(text, /^Search suggestions for "comp":\n\n1\. comp 1\n2\. comp 2\n/);
   assert.equal(text.match(/^\d+\. /gm).length, 20);
   assert.equal(await server.tool("search_suggestions", { query: "nimic" }), 'No suggestions found for "nimic".');
+});
+
+test("search_suggestions never carries a phone number somebody wrote in a description", async () => {
+  assert.equal(await server.tool("search_suggestions", { query: "07" }), 'Search suggestions for "07":\n\n1. Volvo 07');
+});
+
+test("today is the day in Romania, and the next day passes months, years and the change of the clock", () => {
+  assert.equal(today(new Date("2026-12-31T21:59:00Z")), "2026-12-31");
+  assert.equal(today(new Date("2026-12-31T22:01:00Z")), "2027-01-01");
+  assert.equal(today(new Date("2027-06-30T21:01:00Z")), "2027-07-01");
+  assert.deepEqual(["2026-12-31", "2028-02-28", "2027-03-28", "2027-10-31"].map(nextDay), ["2027-01-01", "2028-02-29", "2027-03-29", "2027-11-01"]);
 });
