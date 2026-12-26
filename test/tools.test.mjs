@@ -143,7 +143,13 @@ test("check_availability: taken days are NOT available, free ones are", async ()
   assert.match(await server.tool("check_availability", { listingId: CAR.Id, ...TAKEN }), /NOT available/);
   const free = await server.tool("check_availability", { listingId: CAR.Id.toUpperCase(), ...FREE });
   assert.match(free, /is AVAILABLE from 2031-06-01 to 2031-06-03/);
-  assert.match(free, /longest rental/); // the site looks at this one only when the listing is booked
+  // The site looks at these only when the listing is booked
+  for (const unchecked of [/whole days/, /weekdays and hours the owner keeps closed/, /notice/, /longest rental/, /starts on the last day/]) assert.match(free, unchecked);
+});
+
+test("search_rentals with a period says what was not checked; without one it promises nothing", async () => {
+  assert.match(await server.tool("search_rentals", { city: "Iași", ...FREE }), /available from 2031-06-01 to 2031-06-03[\s\S]*Checked by whole days[\s\S]*weekdays and hours the owner keeps closed/);
+  assert.doesNotMatch(await server.tool("search_rentals", { city: "Iași" }), /Checked by whole days/);
 });
 
 test("check_availability asks for that one listing, in the whole country, on those days", async () => {

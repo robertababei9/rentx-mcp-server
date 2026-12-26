@@ -39,6 +39,8 @@ Returns at most 10 listings, with the titles that hold most of the keywords firs
 - `startDate` (required) — YYYY-MM-DD
 - `endDate` (required) — YYYY-MM-DD, after the start date
 
+Checked by whole days. The weekdays and hours the owner keeps closed, the notice, the longest rental and a booking that starts on the last day are checked by RentX.ro when booking.
+
 ### get_categories
 
 No inputs. Returns every category with its key (the `category` of `search_rentals`) and what it holds.

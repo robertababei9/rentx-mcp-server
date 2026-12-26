@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { apiGet, TIME_LIMIT_MS, VERSION } from "./api.js";
-import { availabilityText } from "./availability.js";
+import { availabilityText, WHOLE_DAYS_ONLY } from "./availability.js";
 import { nextDay, periodProblem, today } from "./dates.js";
 
 // ---------------------------------------------------------------------------
@@ -438,7 +438,7 @@ server.registerTool(
       .map((item, i) => formatListing(item, i + 1) + (isFree(item) ? "" : `\n   NOT available from ${start} to ${end}`))
       .join("\n\n");
 
-    return textResult(`${header}\n\n${formatted}`);
+    return textResult(`${header}\n\n${formatted}${hasPeriod ? `\n\n${WHOLE_DAYS_ONLY}` : ""}`);
   }
 );
 
