@@ -149,8 +149,9 @@ interface CarInfo {
   Make?: string;
   Model?: string;
   Year?: number;
-  FuelType?: string;
-  TransmisionType?: string;
+  /** The place in FUELS / TRANSMISSIONS. */
+  FuelType?: number | null;
+  TransmisionType?: number | null;
   Seats?: number;
 }
 
@@ -198,6 +199,10 @@ interface Category {
 // Formatters
 // ---------------------------------------------------------------------------
 
+// The API sends these two as numbers
+const FUELS = ["Gasoline", "Diesel", "LPG", "Electric", "Hybrid"];
+const TRANSMISSIONS = ["Manual", "Automatic"];
+
 function formatListing(item: SearchListing, index: number): string {
   const citySlug = slugify(item.City || "");
   const catSlug = slugify(item.CategoryName || "other");
@@ -233,8 +238,10 @@ function formatListing(item: SearchListing, index: number): string {
     if (c.Model) carParts.push(c.Model);
     if (c.Year) carParts.push(String(c.Year));
     if (carParts.length) lines.push(`   Car: ${carParts.join(" ")}`);
-    if (c.FuelType) lines.push(`   Fuel: ${c.FuelType}`);
-    if (c.TransmisionType) lines.push(`   Transmission: ${c.TransmisionType}`);
+    const fuel = FUELS[c.FuelType ?? -1];
+    if (fuel) lines.push(`   Fuel: ${fuel}`);
+    const transmission = TRANSMISSIONS[c.TransmisionType ?? -1];
+    if (transmission) lines.push(`   Transmission: ${transmission}`);
     if (c.Seats) lines.push(`   Seats: ${c.Seats}`);
   }
 

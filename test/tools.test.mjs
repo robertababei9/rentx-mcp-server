@@ -25,7 +25,7 @@ test("search_rentals finds the listings of a city: title, price, city, link", as
   const text = await server.tool("search_rentals", { city: "Iași", ...FREE });
   assert.match(text, /1\. Bormașină cu percuție\n   Price: 80 RON\/day\n   City: Iași/);
   assert.ok(text.includes(`https://rentx.ro/ro/rent/iasi/vehicles/dacia-logan-2020/${CAR.Id}`), text);
-  assert.match(text, /Car: Dacia Logan 2020/);
+  assert.match(text, /Car: Dacia Logan 2020\n   Fuel: Diesel\n   Transmission: Manual\n   Seats: 5/);
 });
 
 test("search_rentals sends the days, the area, the word and a page size to the API", async () => {
