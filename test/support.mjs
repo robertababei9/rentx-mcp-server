@@ -32,6 +32,9 @@ export const DRILL = listing(1, "Bormașină cu percuție", "tools-equipment", 8
 export const CAR = listing(2, "Dacia Logan 2020", "vehicles", 150, {
   Car: { Make: "Dacia", Model: "Logan", Year: 2020, Seats: 5, FuelType: 1, TransmisionType: 0 },
 });
+/** Found only by a word of their descriptions ("mai multe", "de"): what a real search is full of. */
+export const COMPACTOR = listing(3, "Mai compactor – Iași", "tools-equipment", 120);
+const SPEAKERS = Array.from({ length: 12 }, (_, i) => ({ ...listing(4, `Boxă portabilă ${i + 1}`, "events-parties", 40), hidden: "mai multe boxe de petrecere" }));
 /** Somebody rents the car on these days (the end day is free again). */
 export const CAR_TAKEN = { start: "2031-05-10", end: "2031-05-14" };
 
@@ -50,11 +53,13 @@ function answer(path, query) {
   }
   if (route === "/api/bookings/getinareabycategory") {
     const inArea = Number(query.get("southLat")) < 47.12 && Number(query.get("northLat")) > 47.13;
-    const word = query.get("KeywordSearch")?.toLowerCase();
+    // Any of the words is enough, in the title or in the description, as in the real search; the order is not by how well they match.
+    const words = query.get("KeywordSearch")?.toLowerCase().split(" ");
+    const all = words ? [...SPEAKERS, DRILL, CAR, COMPACTOR] : [DRILL, CAR];
     // Without days the API reads the year 0001 and leaves out every listing.
-    const found = start < "2000" || !inArea ? [] : [DRILL, CAR]
+    const found = start < "2000" || !inArea ? [] : all
       .filter((l) => !query.get("category") || query.get("category") === (l === CAR ? VEHICLES_ID : TOOLS_ID))
-      .filter((l) => !word || l.Title.toLowerCase().includes(word))
+      .filter((l) => !words || words.some((word) => `${l.Title} ${l.hidden ?? ""}`.toLowerCase().includes(word)))
       .map((l) => (l === CAR && carIsTaken ? { ...l, IsAvailableForRange: false, UnavailableReason: 2 } : { ...l, IsAvailableForRange: true, UnavailableReason: null }))
       .sort((a, b) => Number(b.IsAvailableForRange) - Number(a.IsAvailableForRange))
       .slice(0, Number(query.get("pageSize") ?? 1000));

@@ -25,7 +25,7 @@ Search listings near a Romanian city. Supports 30 major cities with fuzzy matchi
 - `category` (optional) — One of: `vehicles`, `sports-equipment`, `tools-equipment`, `appliances-electronics`, `events-parties`, `medical-equipment`, `home-household`, `garden-outdoor`, `fashion-clothing`, `baby-children`, `musical-instruments`, `travel-car-accessories`, `others`
 - `keyword` (optional) — Free-text keyword filter
 
-Returns at most 10 listings. With both dates, only listings that can be booked for the whole period. Without a full period it looks at one day (the start date, or today) and marks the listings that are not free on it.
+Returns at most 10 listings, with the titles that hold most of the keywords first. With both dates, only listings that can be booked for the whole period. Without a full period it looks at one day (the start date, or today) and marks the listings that are not free on it.
 
 ### get_popular_rentals
 

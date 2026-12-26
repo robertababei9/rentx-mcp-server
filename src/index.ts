@@ -83,8 +83,8 @@ const VALID_CATEGORIES = [
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Remove Romanian diacritics and normalise to lowercase for fuzzy matching. */
-function normalizeCity(input: string): string {
+/** Lowercase, without Romanian diacritics, for fuzzy matching of cities and titles. */
+function plainText(input: string): string {
   return input
     .toLowerCase()
     .trim()
@@ -95,7 +95,7 @@ function normalizeCity(input: string): string {
 }
 
 function lookupCity(input: string): CityCoords | null {
-  const key = normalizeCity(input);
+  const key = plainText(input);
 
   // Direct match
   if (ROMANIAN_CITIES[key]) return ROMANIAN_CITIES[key];
@@ -292,6 +292,8 @@ function formatTopBooking(item: TopBooking, index: number): string {
 // ---------------------------------------------------------------------------
 
 const MAX_SEARCH_RESULTS = 10;
+/** The most the API answers. It does not order by how well the words match, so the best of these are shown. */
+const SEARCH_PAGE_SIZE = 50;
 const MAX_SUGGESTIONS = 20;
 const COULD_NOT_SEARCH =
   "Could not search RentX.ro right now. This does not mean that there are no listings. Please try again in a minute.";
@@ -384,9 +386,12 @@ server.registerTool(
     const problem = periodProblem(start, end);
     if (problem) return textResult(problem);
 
-    const query = new URLSearchParams({ startDate: start, endDate: end, pageSize: String(MAX_SEARCH_RESULTS) });
+    const query = new URLSearchParams({ startDate: start, endDate: end, pageSize: String(SEARCH_PAGE_SIZE) });
     for (const [side, value] of Object.entries(getBoundaries(coords.lat, coords.lng))) query.set(side, String(value));
-    if (keyword) query.set("KeywordSearch", keyword);
+    // Any one word is enough for the API, so "de" or "la" would find most of the site
+    const words = (keyword ?? "").split(/\s+/).filter(Boolean);
+    const longWords = words.filter((word) => word.length > 2);
+    if (words.length > 0) query.set("KeywordSearch", (longWords.length > 0 ? longWords : words).join(" "));
 
     if (category) {
       // The search takes the category's id
@@ -410,7 +415,10 @@ server.registerTool(
     // Asked for a period: only what can be booked then. Otherwise everything, and a listing that is not free on that day says so.
     const hasPeriod = Boolean(startDate && endDate);
     const isFree = (item: SearchListing) => item.IsAvailableForRange === true;
-    const listings = hasPeriod ? found.filter(isFree) : found;
+    const wordsInTitle = (item: SearchListing) => words.filter((word) => plainText(item.Title).includes(plainText(word))).length;
+    const listings = (hasPeriod ? found.filter(isFree) : found)
+      .sort((a, b) => Number(isFree(b)) - Number(isFree(a)) || wordsInTitle(b) - wordsInTitle(a))
+      .slice(0, MAX_SEARCH_RESULTS);
     if (listings.length === 0) {
       return textResult(`There are rental listings near ${city} that match, but none can be booked from ${start} to ${end}. Try other dates.`);
     }

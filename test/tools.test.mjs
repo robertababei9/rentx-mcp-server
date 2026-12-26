@@ -1,7 +1,7 @@
 // The five tools, called as an assistant calls them, against answers in the real API's shapes (see support.mjs).
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { CAR, CAR_TAKEN, DRILL, VEHICLES_ID, startFakeApi, startServer } from "./support.mjs";
+import { CAR, CAR_TAKEN, COMPACTOR, DRILL, VEHICLES_ID, startFakeApi, startServer } from "./support.mjs";
 
 let api;
 let server;
@@ -36,7 +36,25 @@ test("search_rentals sends the days, the area, the word and a page size to the A
   assert.equal(method, "GET");
   assert.deepEqual([query.get("startDate"), query.get("endDate")], [FREE.startDate, FREE.endDate]);
   assert.equal(query.get("KeywordSearch"), "logan");
-  assert.equal(query.get("pageSize"), "10");
+  assert.equal(query.get("pageSize"), "50");
+});
+
+test("search_rentals puts the titles with most of the asked words first, and shows at most 10", async () => {
+  const text = await server.tool("search_rentals", { city: "Iași", keyword: "Mai compactor", ...FREE });
+  assert.match(text, /\n1\. Mai compactor – Iași\n/);
+  assert.equal(text.match(/^\d+\. /gm).length, 10);
+  assert.ok(text.includes(COMPACTOR.Id));
+});
+
+test("search_rentals does not search for the small words of a sentence", async () => {
+  const asked = async (keyword) => {
+    api.asked.length = 0;
+    await server.tool("search_rentals", { city: "Cluj", keyword, ...FREE });
+    return searches()[0].query.get("KeywordSearch");
+  };
+  assert.equal(await asked("aparat de cafea la capsule"), "aparat cafea capsule");
+  assert.equal(await asked("TV"), "TV"); // nothing else to search for
+  assert.equal(await asked("  "), null);
 });
 
 test("search_rentals sends the category's id, not its key", async () => {
